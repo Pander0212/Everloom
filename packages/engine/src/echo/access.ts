@@ -128,7 +128,10 @@ export function authorize(proj: Projector & Partial<LeafTagged>, persp: Perspect
   const higher = [...proj.higher.values()].filter((h) => (privileged || h.owner === actor) && live(h.since, h.until) && (h.status === 'in' || at !== Infinity));
   for (const h of higher) reasons.set(h.id, `${proj.name(h.owner)}'s belief about what others know`);
 
-  const commitments = [...proj.commitments.values()].filter((c) => (privileged || c.knownBy.includes(actor)) && c.since <= at);
+  // A promise kept or broken where the actor couldn't perceive it is, for them, still open.
+  const commitments = [...proj.commitments.values()]
+    .filter((c) => (privileged || c.knownBy.includes(actor)) && c.since <= at)
+    .map((c) => (privileged || c.status === 'open' || c.settledFor?.includes(actor) ? c : { ...c, status: 'open' as const }));
   for (const c of commitments) reasons.set(`commitment:${c.id}`, privileged ? `${persp.accessScope} view` : `${proj.name(actor)} was there when it was promised`);
 
   const relations = [...proj.relations.values()].filter((r) => privileged || r.from === actor);

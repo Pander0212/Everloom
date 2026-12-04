@@ -49,7 +49,11 @@ export function fallbackSummary(items: Array<{ text: string; importance: number 
     const t = i.text.trim().replace(/\s+/g, ' ');
     if (!t) continue;
     const next = out ? `${out} ${t.endsWith('.') ? t : `${t}.`}` : t.endsWith('.') ? t : `${t}.`;
-    if (next.length > maxChars) break;
+    if (next.length > maxChars) {
+      // A first line longer than the whole budget is shortened, never dropped (that left an empty summary).
+      if (!out) out = `${t.slice(0, maxChars - 1).replace(/\s+\S*$/, '')}…`;
+      break;
+    }
     out = next;
   }
   return out;

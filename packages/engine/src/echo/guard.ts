@@ -21,13 +21,15 @@ export interface PrivateMoment {
   /** What happened, as its perceivers know it. */
   gist: string;
   perceivers: string[];
-  /** People present now who perceived nothing of it. */
+  /** People present now who did not perceive what it was (nothing at all, or only part of it). */
   unaware: string[];
+  /** Of the unaware: those who caught part of it, and what they caught (they may mention that). */
+  partial?: Record<string, string>;
   /** Distinctive words a reply would use if it touched this moment. */
   terms: string[];
 }
 
-const COMMON = new Set('looked looks walked walks turned turns asked asks said says made makes went goes came comes took takes gave gives while nobody anyone someone something thing things back down there here into onto then them their with from this that very just only still even again away left right what when where which quietly slowly quickly little first last'.split(' '));
+const COMMON = new Set('looked looks walked walks turned turns asked asks said says made makes went goes came comes took takes gave gives while nobody anyone someone something thing things back down there here into onto then them their with from this that very just only still even again away left right what when where which quietly slowly quickly little first last schaute schaut blickte ging geht kam kommt nahm nimmt gab gibt drehte dreht machte macht jemand niemand während leise langsam schnell zurück wieder etwas ihnen einen'.split(' '));
 
 /** Distinctive content words of a text, longest first (names removed). */
 export function distinctiveTerms(text: string, nameWords: Set<string>, max = 8): string[] {
@@ -39,13 +41,22 @@ export function distinctiveTerms(text: string, nameWords: Set<string>, max = 8):
  * they matter (importance ≥ 2): an unaware person missing a chat about the weather is no secret.
  */
 export function privateMoments(proj: Projector, present: string[], names: Record<string, string>): PrivateMoment[] {
+  // Knowing what happened takes perceiving it completely: someone who saw "Anna slid something
+  // into the drawer" does not know it was the letter, and must not say so.
   const perceivers = new Map<string, Set<string>>();
+  const partly = new Map<string, Map<string, string>>();
   const gistOf = new Map<string, string>();
   for (const u of proj.units) {
+    if (u.level !== 'content') {
+      let m = partly.get(u.eventId);
+      if (!m) partly.set(u.eventId, (m = new Map()));
+      m.set(u.owner, u.l1);
+      continue;
+    }
     let s = perceivers.get(u.eventId);
     if (!s) perceivers.set(u.eventId, (s = new Set()));
     s.add(u.owner);
-    if (u.level === 'content' && !gistOf.has(u.eventId)) gistOf.set(u.eventId, u.l1);
+    if (!gistOf.has(u.eventId)) gistOf.set(u.eventId, u.l1);
   }
   const nameWords = new Set(Object.values(names).flatMap((n) => words(n)));
   const out: PrivateMoment[] = [];
@@ -57,7 +68,12 @@ export function privateMoments(proj: Projector, present: string[], names: Record
     if (!unaware.length) continue;
     if (e.visibility === 'public' && e.importance < 2) continue;
     const gist = gistOf.get(id) ?? e.action;
-    out.push({ eventId: id, messageId: e.messageId, seq: e.seq, gist, perceivers: [...who], unaware, terms: distinctiveTerms(`${e.action} ${e.quote ?? ''}`, nameWords) });
+    const part = partly.get(id);
+    const partial = part ? Object.fromEntries(unaware.filter((a) => part.has(a)).map((a) => [a, part.get(a)!])) : {};
+    // Words the partial onlookers saw are theirs to use; only the rest marks a leak.
+    const seenWords = new Set(Object.values(partial).flatMap((t) => words(t)));
+    const terms = distinctiveTerms(`${e.action} ${e.quote ?? ''}`, nameWords).filter((t) => !seenWords.has(t));
+    out.push({ eventId: id, messageId: e.messageId, seq: e.seq, gist, perceivers: [...who], unaware, ...(Object.keys(partial).length ? { partial } : {}), terms });
   }
   return out;
 }
@@ -66,7 +82,12 @@ export function privateMoments(proj: Projector, present: string[], names: Record
 export function historyNote(moments: PrivateMoment[], names: Record<string, string>): string {
   if (!moments.length) return '';
   const n = (id: string) => names[id] ?? id;
-  const lines = moments.slice(0, 3).map((m) => `only ${m.perceivers.map(n).join(', ')} perceived "${m.gist.slice(0, 120)}"; ${m.unaware.map(n).join(', ')} did not`);
+  const lines = moments.slice(0, 3).map((m) => {
+    const partial = m.partial ?? {};
+    const none = m.unaware.filter((a) => !(a in partial));
+    const bits = [...(none.length ? [`${none.map(n).join(', ')} did not`] : []), ...Object.entries(partial).map(([a, saw]) => `${n(a)} only noticed "${saw.slice(0, 80)}"`)];
+    return `only ${m.perceivers.map(n).join(', ')} perceived "${m.gist.slice(0, 120)}"; ${bits.join('; ')}`;
+  });
   return `[Perspective: ${lines.join(' | ')}]`;
 }
 
@@ -96,7 +117,13 @@ const PERCEIVE = /\b(notic(?:e|ed|ing)|saw|seen|see you|spott(?:ed|ing)|caught|w
 /** The judge's prompt (utility model). Returns JSON {"violations":[{"who","moment","quote"}]}. */
 export function guardPrompt(cands: GuardCandidate[], reply: string, names: Record<string, string>): Array<{ role: 'system' | 'user'; content: string }> {
   const n = (id: string) => names[id] ?? id;
-  const facts = cands.map((c, i) => `${i + 1}. "${c.moment.gist}" — known only to ${c.moment.perceivers.map(n).join(', ')}; NOT known to ${c.moment.unaware.map(n).join(', ')}`).join('\n');
+  const facts = cands
+    .map((c, i) => {
+      const partial = Object.entries(c.moment.partial ?? {});
+      const also = partial.length ? ` (${partial.map(([a, saw]) => `${n(a)} only noticed: "${saw.slice(0, 120)}" — mentioning that much is fine`).join('; ')})` : '';
+      return `${i + 1}. "${c.moment.gist}" — known only to ${c.moment.perceivers.map(n).join(', ')}; NOT known to ${c.moment.unaware.map(n).join(', ')}${also}`;
+    })
+    .join('\n');
   return [
     {
       role: 'system',

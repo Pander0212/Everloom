@@ -11,6 +11,7 @@
  * resting on it is re-evaluated and goes out too, recursively, with its interval closed — history
  * is never rewritten.
  */
+import { STOP_WORDS } from '../util/stopwords.js';
 import { defaultCues, perceive, revealAtLeast, sawEachOther, type Perceived } from './perception.js';
 import { contradicts, MULTI_PREDICATES, normProp, propId, propKey, propText, slotKey } from './props.js';
 import {
@@ -51,10 +52,9 @@ interface HypEvidence {
   factor: number;
 }
 
-const STOP = new Set('the and for with that this was were had has have his her him she they them their you your from into onto about over under then than when what which who whom whose where while after before again also just very more most some any each other such only own same not but are its one two there here said says told asked'.split(' '));
 
 export function words(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !STOP.has(w));
+  return (text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !STOP_WORDS.has(w));
 }
 
 export function dayPhase(minutes: number): 'night' | 'morning' | 'afternoon' | 'evening' {
@@ -79,9 +79,19 @@ export const OPPOSED_ATTRIBUTES: Array<[string, string]> = [
   ['rain', 'sunny'],
 ];
 
+/** German words for the same attributes (stories here are often German). */
+const ATTRIBUTE_DE: Record<string, string> = { winter: 'winter', sommer: 'summer', 'frühling': 'spring', 'frühjahr': 'spring', herbst: 'autumn', regen: 'rain', schnee: 'snow', sturm: 'storm', sonnig: 'sunny', nacht: 'night', nachts: 'night', morgens: 'morning', vormittag: 'morning', abend: 'evening', abends: 'evening', 'morgendämmerung': 'dawn', 'dämmerung': 'dusk', mittag: 'noon', mitternacht: 'midnight' };
+
+// Compiled once: this runs for every memory unit of every replay.
+const ATTRIBUTE_RE: Array<[RegExp, string]> = [
+  ...ATTRIBUTE_WORDS.map((w): [RegExp, string] => [new RegExp(`[^a-z]${w}[^a-z]`), w]),
+  ...Object.entries(ATTRIBUTE_DE).map(([de, en]): [RegExp, string] => [new RegExp(`[^\\p{L}]${de}[^\\p{L}]`, 'u'), en]),
+];
+
 export function attributesOf(text: string, minutes?: number): string[] {
   const low = ` ${text.toLowerCase()} `;
-  const out = ATTRIBUTE_WORDS.filter((w) => new RegExp(`[^a-z]${w}[^a-z]`).test(low));
+  const out: string[] = [];
+  for (const [re, w] of ATTRIBUTE_RE) if (re.test(low)) out.push(w);
   if (minutes !== undefined && !out.some((w) => ['night', 'morning', 'evening', 'noon', 'midnight', 'dawn', 'dusk'].includes(w))) {
     const ph = dayPhase(minutes);
     if (ph !== 'afternoon') out.push(ph);
@@ -237,11 +247,14 @@ export class Projector {
     if (rivals.some((r) => MODE_RANK[r.mode] > rank)) return null;
     const b: Belief = { id, owner, prop: p, mode, confidence: Math.max(0, Math.min(1, confidence)), supports, via, text, eventId: e.id, since: e.seq, sinceTime: e.occurredAt, until: null, untilTime: null, status: 'in' };
     for (const r of rivals) {
-      if (MODE_RANK[r.mode] < rank) {
+      // A newer look at the same thing means it changed ("the ring was in the bag" → "now on the
+      // table"): the older sighting closes instead of standing beside it as a contested belief.
+      const changed = mode === 'observed' && r.mode === 'observed' && e.seq > r.since;
+      if (MODE_RANK[r.mode] < rank || changed) {
         r.status = 'out';
         r.until = e.seq;
         r.untilTime = e.occurredAt;
-        r.outReason = `revised: ${mode === 'observed' ? 'saw otherwise' : `${mode} otherwise`}`;
+        r.outReason = changed ? 'saw it change' : `revised: ${mode === 'observed' ? 'saw otherwise' : `${mode} otherwise`}`;
         // A claim proven false costs the teller trust.
         if ((r.mode === 'told' || r.mode === 'rumor') && r.via[0] && mode === 'observed') this.nudge(owner, r.via[0], { trust: -0.3, suspicion: 0.3 }, e.id);
         this.withdraw(r.id, `${this.name(owner)} learned otherwise`, e.seq, e.occurredAt);
@@ -411,7 +424,8 @@ export class Projector {
       return;
     }
     for (const f of open) {
-      const closes = multi ? f.o === p.o : true;
+      // "The door is not locked" ends "locked", not "open": a denial closes only the value it names.
+      const closes = multi || p.neg ? f.o === p.o : true;
       if (closes) {
         f.validTo = e.seq;
         f.validToTime = e.occurredAt;
@@ -550,10 +564,12 @@ export class Projector {
       this.commitments.set(e.commitment.id, { id: e.commitment.id, by: e.commitment.by, to: e.commitment.to, what: e.commitment.what, due: e.commitment.due ?? null, status: 'open', eventId: e.id, since: e.seq, knownBy });
     }
     if (e.commitmentUpdate) {
-      const c = this.commitments.get(e.commitmentUpdate.id);
+      const c = this.findCommitment(e.commitmentUpdate, e.actors, e.id);
       if (c) {
         c.status = e.commitmentUpdate.status;
         const learners = new Set(perceived.filter((p) => revealAtLeast(p.level, 'behavior')).map((p) => p.actor));
+        // Only those who saw it kept or broken know; everyone else still waits on it.
+        c.settledFor = [...new Set([...(c.settledFor ?? []), ...learners])];
         for (const to of c.to) {
           if (!learners.has(to)) continue;
           if (c.status === 'broken') {
@@ -571,6 +587,34 @@ export class Projector {
       if (!perceived.some((p) => p.actor === r.from)) continue;
       this.nudge(r.from, r.to, { trust: r.trust ?? 0, attachment: r.attachment ?? 0, suspicion: r.suspicion ?? 0, resentment: r.resentment ?? 0 }, e.id);
     }
+  }
+
+  /**
+   * The open promise an update refers to: by id, else the one whose words it shares most (at least
+   * two content words, or half of the shorter text), preferring the actor's own promises.
+   */
+  findCommitment(u: NonNullable<EchoEvent['commitmentUpdate']>, actors: ActorId[] = [], eventId?: string): Commitment | null {
+    if (u.id) {
+      const c = this.commitments.get(u.id);
+      if (c) return c;
+    }
+    const what = new Set(words(u.what ?? ''));
+    if (!what.size) return null;
+    const by = u.by ?? null;
+    let best: { c: Commitment; score: number } | null = null;
+    for (const c of this.commitments.values()) {
+      if (c.status !== 'open' || c.eventId === eventId) continue;
+      if (by && c.by !== by && !c.to.includes(by)) continue;
+      const cw = new Set(words(c.what));
+      let shared = 0;
+      for (const w of what) if (cw.has(w)) shared++;
+      if (shared < 2 && shared < Math.ceil(Math.min(what.size, cw.size) / 2)) continue;
+      if (!shared) continue;
+      const own = actors.includes(c.by) || c.to.some((t) => actors.includes(t)) ? 0.5 : 0;
+      const score = shared / Math.max(what.size, cw.size) + own + c.since * 1e-9;
+      if (!best || score > best.score) best = { c, score };
+    }
+    return best?.c ?? null;
   }
 
   private addHigher(e: EchoEvent, owner: ActorId, chain: HigherOrder['chain'], raw: Prop, supports: string[], text: string) {

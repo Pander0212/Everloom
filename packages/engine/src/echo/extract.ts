@@ -33,7 +33,7 @@ export const ECHO_EXTRACTION_PROMPT = `- "events": 0-4 things that HAPPENED in t
   "seen" (what onlookers could notice: [{"detail","reveals":"behavior|identity|content","channel":"sight|sound|smell","salience":0-1}]),
   "says" (claims made: [{"s","p","o","text"}]), "lie" (true if the speaker knows the claim is false),
   "sets" (world changes: [{"s","p","o"}], e.g. {"s":"ring","p":"location","o":"clara's bag"}),
-  "promise" ({"what","to"}), "kept"/"broken" (what promise), "importance" (1-3),
+  "promise" ({"what","to"}), "kept"/"broken" (the words of an earlier promise now kept or broken), "importance" (1-3),
   "feelings" ([{"who","emotion","intensity","toward"}]), "suspects" ([{"who","question","options":[{"label","s","p","o","weight","sinister"}]}]).
   Write "seen" from an onlooker's view: seeing an object hidden is not knowing what it is.`;
 
@@ -54,7 +54,9 @@ function toProp(v: any, resolve: (n: string) => string | null): Prop | null {
 }
 
 let counter = 0;
-const evId = (ctx: ExtractContext, i: number) => `ev_${(ctx.messageId ?? 'manual').slice(-12)}_${ctx.swipeId ?? 'n'}_${i}${ctx.messageId ? '' : `_${++counter}`}`;
+// Message-bound ids are stable (re-extraction replaces them). Manual ones must stay unique across
+// restarts too, or a new one would replace an older event with the same id.
+const evId = (ctx: ExtractContext, i: number) => `ev_${(ctx.messageId ?? 'manual').slice(-12)}_${ctx.swipeId ?? 'n'}_${i}${ctx.messageId ? '' : `_${ctx.recordedAt.toString(36)}${(++counter).toString(36)}`}`;
 
 export function parseEchoEvents(raw: unknown, ctx: ExtractContext): { events: EchoEvent[]; rejected: number } {
   const who = ctx.resolveActor ?? ctx.resolve;
@@ -120,6 +122,13 @@ export function parseEchoEvents(raw: unknown, ctx: ExtractContext): { events: Ec
       provenance: ctx.provenance ?? 'extraction',
       schemaVersion: 1,
     };
+    // A promise kept or broken: the words name it; the projector finds the open promise they match.
+    const settled = typeof v?.kept === 'string' || v?.kept === true ? 'kept' : typeof v?.broken === 'string' || v?.broken === true ? 'broken' : null;
+    if (settled) {
+      const what = str(typeof v[settled] === 'string' ? v[settled] : action, 200);
+      if (what) e.commitmentUpdate = { what, status: settled, ...(actors[0] ? { by: actors[0] } : {}) };
+      if (e.type === 'action') e.type = 'promise.update';
+    }
     const promise = v?.promise;
     if (promise && str(promise.what) && actors[0]) e.commitment = { id: `${id}:p`, by: actors[0], to: arr(promise.to).map((n) => who(str(n, 80))).filter((x): x is string => !!x), what: str(promise.what, 200) };
     const feelings = arr(v?.feelings)

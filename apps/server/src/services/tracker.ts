@@ -10,7 +10,7 @@ import { getChat, getGroup, getMessage, listMessages, writeSwipes } from './chat
 import { connectionForRole } from './connections.js';
 import { recordUnresolved } from './health.js';
 import { runHearsay, writeTurnMemory, type TurnWriteResult } from './mem.js';
-import { atLeast, echoSettings, writeTurnEcho } from './echo.js';
+import { atLeast, echoSettings, playerTurnText, writeTurnEcho } from './echo.js';
 import { defaultPersona, getPersona } from './personas.js';
 import { getSettings } from './settings.js';
 
@@ -172,7 +172,7 @@ export function writeTurnWorld(ctx: AppContext, owner: string, chatId: string, m
       .slice(-2)
       .map((x) => stripInlineTags(x.swipes[x.swipeId]?.text ?? ''))
       .join('\n');
-    res = writeTurnMemory(ctx, owner, chat, state, { chatId, messageId, swipeId }, extras, { player: playerName(ctx, owner, chat), characters: cards }, turnText, cards.map((c) => c.id));
+    res = writeTurnMemory(ctx, owner, chat, state, { chatId, messageId, swipeId }, extras, { player: playerName(ctx, owner, chat), characters: cards }, turnText, cards.map((c) => c.id), playerTurnText(ctx, owner, chatId, m));
   }
   // ECHO (when on for this chat): the same reading becomes message-bound events.
   try {

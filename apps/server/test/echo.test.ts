@@ -119,6 +119,31 @@ describe('ECHO on the server', () => {
     expect((await echoState(branch.id)).counts.events).toBe(1);
   });
 
+  it('re-reading the same take replaces the old reading, not just on disk', async () => {
+    const { chat } = await newChat();
+    const first = await say(chat.id, 'Where do the Ravens practise?', 'Iris leans in. "The old chapel, Sundays."', { trackerEvents: rehearsal, trackerMemories: [] });
+    await waitFor(async () => ((await echoState(chat.id)).counts.events === 1 ? true : null));
+    expect(JSON.stringify(await knows(chat.id, 'player'))).toContain('chapel');
+    // Read again with a different extraction: same event ids, new content.
+    await control({ trackerEvents: [{ ...rehearsal[0], action: 'Iris told Mara the Ravens rehearse at the mill', says: [{ s: 'ravens', p: 'rehearse_at', o: 'mill', text: 'the Ravens rehearse at the mill' }] }] });
+    await c.req('POST', `/api/messages/${first.messageId}/retrack`, {});
+    await waitFor(async () => (JSON.stringify(await knows(chat.id, 'player')).includes('mill') ? true : null));
+    expect(JSON.stringify(await knows(chat.id, 'player'))).not.toContain('chapel');
+  });
+
+  it('the author\'s edits keep working in a branch', async () => {
+    const { chat } = await newChat();
+    const first = await say(chat.id, 'Where do the Ravens practise?', 'Iris leans in. "The old chapel, Sundays."', { trackerEvents: rehearsal, trackerMemories: [] });
+    await waitFor(async () => ((await echoState(chat.id)).counts.events === 1 ? true : null));
+    const unit = (await knows(chat.id, 'player')).memories[0].id as string;
+    await c.req('POST', `/api/chats/${chat.id}/echo/ops`, { kind: 'forget', unitId: unit });
+    expect((await knows(chat.id, 'player')).memories).toHaveLength(0);
+    const branch = (await c.req('POST', `/api/chats/${chat.id}/branch`, { messageId: first.messageId })).json;
+    // The branch has its own copy of the memory, and the "forget" names that copy.
+    expect((await knows(branch.id, 'player')).memories).toHaveLength(0);
+    expect((await echoState(branch.id)).counts.events).toBe(1);
+  });
+
   it('records each reply\'s packet for the leakage debugger, and validation flags unlearned knowledge', async () => {
     const { chat } = await newChat();
     await say(chat.id, 'Hi', 'Iris nods.', { trackerMemories: [] });

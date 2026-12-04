@@ -8,6 +8,7 @@
  */
 import {
   contentWords,
+  echo,
   jaccard,
   currentFacts,
   factKey,
@@ -498,6 +499,7 @@ export function writeTurnMemory(
   names: { player: string; characters: Array<{ id: string; name: string }> },
   turnText: string,
   chatCharacters: string[],
+  playerText = '',
 ): TurnWriteResult {
   const scope = scopeOf(chat);
   const res: TurnWriteResult = { memories: 0, facts: { inserted: 0, superseded: 0, conflicts: 0, refreshed: 0, rejected: 0 } };
@@ -508,8 +510,10 @@ export function writeTurnMemory(
   const resolve = (n: string) => personId(state, n, names);
   // The same beat reported again (models repeat themselves) is not a new memory.
   const recent = loadMemoryState(ctx, owner, scope).items.slice(-30).map((x) => contentWords(x.text));
+  // The player said it was hidden ("while nobody is looking", "heimlich"): private, whatever the model said.
+  const hidden = echo.hiddenSentences(playerText);
   ctx.db.transaction(() => {
-    for (const m of input.memories.slice(0, 6)) {
+    for (let m of input.memories.slice(0, 6)) {
       const text = String(m.text ?? '').trim();
       if (text.length < 8) continue;
       const words = contentWords(text);
@@ -517,6 +521,7 @@ export function writeTurnMemory(
       recent.push(words);
       const about = (m.about ?? []).map(resolve).filter((x): x is string => !!x);
       let witnesses = present;
+      if (!m.private && echo.matchesHidden(text, hidden)) m = { ...m, private: true };
       if (m.private) {
         const to = (m.to ?? []).map(resolve).filter((x): x is string => !!x);
         witnesses = [...new Set([PLAYER, ...to, ...about.filter((a) => present.includes(a))])];
@@ -720,8 +725,9 @@ export async function recallForScene(
     ...result.people.flatMap((p) => [...p.knows, ...p.heard].map((r) => ({ id: r.m.id, viewer: p.id, total: r.score.total }))),
   ];
   lastRecall.set(chat.id, { at: Date.now(), result, present, ctx: recallCtx });
-  // Scene memories join the recap as the layer below days.
-  const sceneSummaries: SummaryItem[] = mem.scenes.map((m) => ({ id: m.id, level: 'scene', title: '', text: m.text, fromTime: m.gameTime, toTime: m.gameTime, covers: mem.all.filter((b) => b.foldedInto === m.id).map((b) => b.id), importance: m.importance, seq: m.seq }));
+  // Scene memories join the recap as the layer below days. A secret scene stays out: the recap is
+  // shared background for everyone the writer plays (its beats are still recalled, with who knows).
+  const sceneSummaries: SummaryItem[] = mem.scenes.filter((m) => !m.secret).map((m) => ({ id: m.id, level: 'scene', title: '', text: m.text, fromTime: m.gameTime, toTime: m.gameTime, covers: mem.all.filter((b) => b.foldedInto === m.id).map((b) => b.id), importance: m.importance, seq: m.seq }));
   return { result, facts, summaries: [...mem.summaries, ...sceneSummaries], milestones: mem.items.filter((m) => m.importance >= 3), present, explain };
 }
 

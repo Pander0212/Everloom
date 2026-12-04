@@ -159,7 +159,11 @@ export interface EchoEvent {
   language?: string;
   hypotheses?: HypothesisSeed[];
   commitment?: CommitmentSeed;
-  commitmentUpdate?: { id: string; status: 'kept' | 'broken' };
+  /**
+   * A promise kept or broken. `id` names the commitment; an extraction that only knows the words
+   * gives `what` (and who acted) and the projector finds the open promise they describe.
+   */
+  commitmentUpdate?: { id?: string; what?: string; by?: ActorId; status: 'kept' | 'broken' };
   groupJoin?: Array<{ actor: ActorId; group: string }>;
   groupLeave?: Array<{ actor: ActorId; group: string }>;
   /** Common knowledge given to a group (membership at the time grants it). */
@@ -180,6 +184,8 @@ export interface EchoEvent {
   provenance: 'extraction' | 'manual' | 'migration' | 'rule';
   /** Migration: the real observers could not be reconstructed. Grants nothing universally. */
   unresolved?: boolean;
+  /** Why this event carries no knowledge (its claims were taken back after a leak). */
+  quarantine?: string;
   schemaVersion: 1;
 }
 
@@ -294,6 +300,8 @@ export interface Commitment {
   since: number;
   /** Who knows about it (perceived the promise). */
   knownBy: ActorId[];
+  /** Who perceived it being kept or broken (others still think it is open). */
+  settledFor?: ActorId[];
 }
 
 export interface Undetermined {

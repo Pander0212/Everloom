@@ -272,7 +272,13 @@ export async function buildPrompt(ctx: AppContext, owner: string, pc: PromptCont
     gameState = sceneBlock.text;
   } else {
     // No game: memory is still recalled and injected as the story so far.
-    const lines = [...recap, ...recalled.map((r) => `- ${r.text}`), ...(factsBy.world ?? []).map((f) => `- ${f}`), ...Object.entries(factsBy).filter(([k]) => k !== 'world').flatMap(([, v]) => v.map((f) => `- ${f}`))];
+    // A secret says who shares it, as in the scene block: unmarked, it reads as common knowledge.
+    const secretWith = (w: string[]) => {
+      const who = [pc.userName, ...w];
+      return `(secret — only ${who.join(', ')} know${who.length === 1 ? 's' : ''}) `;
+    };
+    const tag = (r: (typeof recalled)[number]) => `${r.heard ? '(heard) ' : ''}${r.secretWith ? secretWith(r.secretWith) : ''}`;
+    const lines = [...recap, ...recalled.map((r) => `- ${tag(r)}${r.text}`), ...(factsBy.world ?? []).map((f) => `- ${f}`), ...Object.entries(factsBy).filter(([k]) => k !== 'world').flatMap(([, v]) => v.map((f) => `- ${f}`))];
     memory = lines.length ? `[Story so far]\n${lines.join('\n')}` : '';
   }
   // Strict: other characters' intentions, each decided in isolation from its own knowledge.

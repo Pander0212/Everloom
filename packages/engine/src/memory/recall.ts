@@ -14,6 +14,7 @@
  * memories are collapsed before injection. Each result carries its score breakdown so the UI can
  * answer "why was this recalled?".
  */
+import { STOP_WORDS } from '../util/stopwords.js';
 import { HeardIndex, knowledgeOf, type KnowledgeResult } from './knowledge.js';
 import { PLAYER, type MemoryItem } from './types.js';
 
@@ -121,10 +122,9 @@ export function isRelevant(s: ScoreBreakdown): boolean {
   return s.lexical > 0 || s.semantic > 0.3 * DEFAULT_RECALL_WEIGHTS.semantic || s.entities > 0 || s.named > 0 || s.pinned > 0 || s.place >= DEFAULT_RECALL_WEIGHTS.place || s.importance >= DEFAULT_RECALL_WEIGHTS.importance;
 }
 
-const STOP = new Set('the and for with that this was were had has have his her him she they them their you your from into onto about over under then than when what which who whom whose where while after before again also just very more most some any each other such only own same not but are its it’s it\'s one two there here said says told asked'.split(' '));
 
 export function contentWords(text: string): Set<string> {
-  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !STOP.has(w)));
+  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !STOP_WORDS.has(w)));
 }
 
 export function jaccard(a: Set<string>, b: Set<string>): number {

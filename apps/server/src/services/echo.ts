@@ -242,9 +242,9 @@ function insertEvents(ctx: AppContext, owner: string, chatId: string, events: ec
   for (const e of events) ins.run(e.id, owner, chatId, e.messageId, e.swipeId, e.seq, source, JSON.stringify(e), now);
 }
 
-function deleteEventsFor(ctx: AppContext, messageId: string, swipeId: number, sources: string[]) {
+function deleteEventsFor(ctx: AppContext, messageId: string, swipeId: number, sources: string[]): number {
   const marks = sources.map(() => '?').join(',');
-  ctx.db.prepare(`DELETE FROM echo_events WHERE message_id = ? AND swipe_id = ? AND source IN (${marks})`).run(messageId, swipeId, ...sources);
+  return ctx.db.prepare(`DELETE FROM echo_events WHERE message_id = ? AND swipe_id = ? AND source IN (${marks})`).run(messageId, swipeId, ...sources).changes;
 }
 
 // ------------------------------------------------------------------ write path
@@ -318,19 +318,32 @@ export function writeTurnEcho(ctx: AppContext, owner: string, chatId: string, me
   }
   // The memory lines still count when the model gave no structured events for them.
   if (!events.length) events = extras.memories.map((x, i) => echo.eventFromTrackedMemory(x, i, xc)).filter((e): e is echo.EchoEvent => !!e);
+  // What the player's own words say was hidden stays hidden, whatever the extraction said.
+  events = echo.applyHiddenRule(events, playerTurnText(ctx, owner, chat.id, m)).events;
+  // A reply the guard caught leaking (and that stands): what the leaking characters said there
+  // becomes nobody's knowledge.
+  const leaked = ((m.extra as { echoGuard?: { violations?: Array<{ who: string }> } }).echoGuard?.violations ?? []).map((v) => personId(state, v.who, cn)).filter((x): x is string => !!x);
+  if (leaked.length) {
+    const names = nameMap(state, cn);
+    events = echo.quarantine(events, [...new Set(leaked)], (id) => names[id] ?? id).events;
+  }
   let issues: echo.ValidationIssue[] = [];
   if (atLeast(settings.profile, 'balanced') && events.length) {
     const before = projectionFor(ctx, owner, chat, { excludeMessage: { id: m.id, swipeId } });
     issues = echo.validateTurn(before.proj, events, { narration: settings.narration, liveEventIds: new Set(before.proj.order) });
   }
+  let replaced = 0;
   ctx.db.transaction(() => {
-    deleteEventsFor(ctx, m.id, swipeId, ['turn']);
+    replaced = deleteEventsFor(ctx, m.id, swipeId, ['turn']);
     insertEvents(ctx, owner, chat.id, events, 'turn');
     const extra = { ...m.extra } as Record<string, unknown>;
     if (issues.length) extra.echoIssues = issues;
     else delete extra.echoIssues;
     ctx.db.prepare('UPDATE messages SET extra = ? WHERE id = ?').run(JSON.stringify(extra), m.id);
   })();
+  // Reading the same take again writes events with the same ids but new content: the cached
+  // projection (keyed by ids) would keep the old reading. Appending alone stays incremental.
+  if (replaced) invalidateEcho(chat.id);
   if (events.length) {
     ctx.bus.publish(owner, 'echo.changed', { chatId, messageId, events: events.length, issues: issues.length });
     // Deferred enrichment: vectors for the new memories, and a warm projection for the next turn.
@@ -344,6 +357,13 @@ export function writeTurnEcho(ctx: AppContext, owner: string, chatId: string, me
     }
   });
   return { events: events.length, rejected, issues };
+}
+
+/** The player's own words that led to this reply (the user message just before it). */
+export function playerTurnText(ctx: AppContext, owner: string, chatId: string, m: MessageDTO): string {
+  const prev = listMessages(ctx, owner, chatId).filter((x) => x.seq <= m.seq && !x.hidden);
+  const user = [...prev].reverse().find((x) => x.role === 'user');
+  return user ? (user.swipes[user.swipeId]?.text ?? '').slice(0, 4000) : '';
 }
 
 /** Chats without the game layer have no tracker pass: one small extraction call does the same job. */
@@ -853,11 +873,27 @@ export function forkEcho(ctx: AppContext, owner: string, fromChat: string, toCha
     const moved = { ...e, id, storyId: toChat, messageId: msg, sourceMessageIds: e.sourceMessageIds.map((x) => map.get(x) ?? x), causes: e.causes.map((c) => `${c}~${toChat.slice(-6)}`) };
     ins.run(id, owner, toChat, msg, r.swipe_id, r.seq, r.source, JSON.stringify(moved), r.created_at);
   }
+  // The author's edits name units and beliefs by ids built from event ids ("mu:<event>:<actor>",
+  // "bel:<event>:…"): in the branch they must name the branch's copies, or they silently stop working.
+  const suffix = `~${toChat.slice(-6)}`;
+  const copied = new Set(rows.filter((r) => !r.message_id || map.has(r.message_id)).map((r) => (JSON.parse(r.data) as echo.EchoEvent).id));
+  const remapRef = (ref: unknown) => {
+    if (typeof ref !== 'string') return ref;
+    const parts = ref.split(':');
+    if (parts.length > 1 && copied.has(parts[1])) parts[1] = `${parts[1]}${suffix}`;
+    return parts.join(':');
+  };
   const ops = ctx.db.prepare('SELECT * FROM echo_ops WHERE chat_id = ?').all(fromChat) as Array<{ id: string; message_id: string | null; swipe_id: number | null; kind: string; data: string; created_at: number }>;
   for (const o of ops) {
     if (o.message_id && !map.has(o.message_id)) continue;
-    ctx.db.prepare('INSERT INTO echo_ops (id, owner_id, chat_id, message_id, swipe_id, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(newId('eo_'), owner, toChat, o.message_id ? map.get(o.message_id)! : null, o.swipe_id, o.kind, o.data, o.created_at);
+    const data = JSON.parse(o.data) as Record<string, unknown>;
+    for (const k of ['unitId', 'beliefId']) if (k in data) data[k] = remapRef(data[k]);
+    ctx.db.prepare('INSERT INTO echo_ops (id, owner_id, chat_id, message_id, swipe_id, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(newId('eo_'), owner, toChat, o.message_id ? map.get(o.message_id)! : null, o.swipe_id, o.kind, JSON.stringify(data), o.created_at);
   }
+  // How often each memory was recalled (rehearsal keeps it accessible) carries over too.
+  const recalls = ctx.db.prepare('SELECT * FROM echo_recalls WHERE chat_id = ?').all(fromChat) as Array<{ message_id: string; swipe_id: number; unit_id: string; game_time: number; created_at: number }>;
+  const insR = ctx.db.prepare('INSERT INTO echo_recalls (id, owner_id, chat_id, message_id, swipe_id, unit_id, game_time, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  for (const r of recalls) if (map.has(r.message_id)) insR.run(newId('er_'), owner, toChat, map.get(r.message_id)!, r.swipe_id, remapRef(r.unit_id) as string, r.game_time, r.created_at);
 }
 
 // ------------------------------------------------------------------ manual editor and migration

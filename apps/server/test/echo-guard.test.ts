@@ -72,6 +72,40 @@ describe('ECHO guard rails on the server', () => {
     expect(msgs[msgs.length - 1].extra.echoGuard.violations[0].who).toBe('Gravitas Hail');
   });
 
+  it('flagged leak: what the leaking character said becomes nobody\'s knowledge', async () => {
+    const { chat } = await setup({ guard: 'flag' });
+    await control({
+      story: '"Black iron key in your left boot," Gravitas says. "Saw it."',
+      guardVerdicts: [[{ who: 'Gravitas Hail', fact: 1, quote: 'Saw it' }]],
+      trackerEvents: [{ type: 'speech', actors: ['Gravitas Hail'], to: ['Mara'], action: 'Gravitas Hail said the black iron key is in Mara\'s left boot', says: [{ s: 'key', p: 'location', o: 'boot', text: 'the key is in her boot' }] }],
+    });
+    parseSse((await c.req('POST', `/api/chats/${chat.id}/generate`, { type: 'normal', text: 'I ask the dwarf what he saw.' })).body);
+    const msgs = (await c.req('GET', `/api/chats/${chat.id}/messages`)).json;
+    const last = msgs[msgs.length - 1];
+    await waitFor(async () => ((c.built.ctx.db.prepare('SELECT COUNT(*) AS n FROM echo_events WHERE message_id = ?').get(last.id) as { n: number }).n ? true : null));
+    const ev = JSON.parse((c.built.ctx.db.prepare('SELECT data FROM echo_events WHERE message_id = ?').get(last.id) as { data: string }).data);
+    expect(ev.quarantine).toBeTruthy();
+    expect(ev.claims).toBeUndefined();
+    expect(ev.action).not.toContain('boot');
+  });
+
+  it('the player\'s "while nobody is looking" keeps a moment private even when it was read as public', async () => {
+    const { chat } = await setup({ guard: 'off' });
+    await control({
+      story: 'You tuck the letter away.',
+      trackerEvents: [{ type: 'action', actors: ['Mara'], action: 'Mara tucked the sealed letter into her coat', sets: [{ s: 'letter', p: 'location', o: 'coat' }] }],
+    });
+    parseSse((await c.req('POST', `/api/chats/${chat.id}/generate`, { type: 'normal', text: 'While nobody is looking, I tuck the sealed letter into my coat.' })).body);
+    const msgs = (await c.req('GET', `/api/chats/${chat.id}/messages`)).json;
+    const last = msgs[msgs.length - 1];
+    await waitFor(async () => ((c.built.ctx.db.prepare('SELECT COUNT(*) AS n FROM echo_events WHERE message_id = ?').get(last.id) as { n: number }).n ? true : null));
+    const ev = JSON.parse((c.built.ctx.db.prepare('SELECT data FROM echo_events WHERE message_id = ?').get(last.id) as { data: string }).data);
+    expect(ev.visibility).toBe('private');
+    const npc = (await c.req('GET', `/api/chats/${chat.id}/echo`)).json;
+    const gravitas = Object.entries(npc.names ?? {}).find(([, n]) => n === 'Gravitas Hail')?.[0];
+    if (gravitas) expect(JSON.stringify((await c.req('GET', `/api/chats/${chat.id}/echo/knowledge/${encodeURIComponent(gravitas)}`)).json)).not.toContain('letter');
+  });
+
   it('character-first: the addressed character answers from a history without the moment they missed', async () => {
     const { chat } = await setup({ characterFirst: true, guard: 'off' });
     const before = (await calls()).length;
