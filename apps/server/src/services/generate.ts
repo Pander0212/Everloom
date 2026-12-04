@@ -14,7 +14,7 @@ import { buildPrompt, loadPromptContext, type GenType, type PromptContext } from
 import { countTokens } from './tokens.js';
 import { applyTracked, runTrackerPass } from './tracker.js';
 import { deleteAnchored } from './mem.js';
-import { atLeast, echoOnRewrite, echoSettings, guardReply, invalidateEcho, recordPacket, runEchoExtraction } from './echo.js';
+import { atLeast, echoOnRewrite, echoSettings, guardReply, invalidateEcho, recallCheck, recordPacket, runEchoExtraction } from './echo.js';
 import { recordCall } from './calls.js';
 import { settingsFor } from './features.js';
 import { getVars, regexForChat, setVars } from './scripts.js';
@@ -364,6 +364,15 @@ async function generateOnce(ctx: AppContext, owner: string, chatId: string, inpu
       const fix = input.guardDepth ? null : g?.instruction ?? null;
       if (g?.violations.length) pub('echo.guard', { chatId, messageId, violations: g.violations, repairing: !!fix });
       if (fix && g) repair = { instruction: fix, redact: g.redact };
+      // The guard's rewrite comes first; otherwise, a reply that ignored the memory it was asked
+      // about is written once more with it.
+      if (!repair && !input.guardDepth) {
+        const rc = await recallCheck(ctx, owner, chat, messageId, finalText, built.echo).catch(() => null);
+        if (rc?.instruction) {
+          pub('echo.recall', { chatId, messageId, repairing: true });
+          repair = { instruction: rc.instruction, redact: {} };
+        }
+      }
     }
     if (repair) {
       onRepair(repair);

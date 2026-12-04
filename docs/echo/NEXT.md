@@ -1,10 +1,31 @@
-# ECHO — next steps (plan, not started)
+# ECHO — next steps (plan; steps 3–6 and 8 built in December 2026)
 
 Proposed on 2026-11-03 after two rounds of live tests ([LIVE.md](LIVE.md)). Goal: as close to
 **0 % leaks and 100 % memory** as can be measured. Honest limit: with probabilistic writer models
 neither can be guaranteed; the aim is to make leaks impossible *by construction* where the model
 never sees the secret, and to *detect and correct* memory misses. Realistic, measurable targets:
 **under 2 % leaks, over 97 % memory**, shown with large samples.
+
+## Status (2026-12-04)
+
+Built, unit- and server-tested with the mock model, **not yet measured live** (no live budget used):
+
+| Step | What | Where |
+|---|---|---|
+| 3 | Hidden actions by rule (English and German phrases), for ECHO events and legacy memories | `engine/src/echo/hidden.ts` `applyHiddenRule`; `services/echo.ts` `writeTurnEcho`; `services/mem.ts` `writeTurnMemory` |
+| 4 | Leak quarantine: a flagged leak's words become nobody's knowledge | `hidden.ts` `quarantine`; `writeTurnEcho` |
+| 5 | Dossier: lasting memories (importance 2+) about who is here, always in the packet | `compiler.ts` (`dossier` section) |
+| 6 | Recall check after the reply, one rewrite | `engine/src/echo/recallcheck.ts`; `services/echo.ts` `recallCheck`; `generate.ts` |
+| 8 | Promises close (the extraction's kept/broken were never parsed), per witness | `extract.ts`, `projector.ts` `findCommitment`, `access.ts` |
+
+The same review fixed eleven logic errors (commit "Memory review: eleven logic errors fixed…"), each
+pinned by a test in `packages/engine/test/echo-audit-fixes.test.ts`, `apps/server/test/memory-secrets.test.ts`,
+`echo.test.ts` and `echo-guard.test.ts`.
+
+Still open: 1–2 (sealed dialogue), 7 (local embeddings: needs a model download and a new
+dependency; it is what the pure-paraphrase benchmark query q2b still misses), 9–10 (the large live
+measurement and recorded cassettes). Next live run should re-measure leaks and long-session memory
+with 3–6 and 8 on, since none of them has been measured with a real model yet.
 
 ## Where we stand
 

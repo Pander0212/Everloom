@@ -33,11 +33,12 @@ export interface PacketLine {
   priority: number;
 }
 
-export type SectionId = 'constraints' | 'established' | 'beliefs' | 'memories' | 'relations' | 'commitments' | 'affordances' | 'adjudication';
+export type SectionId = 'constraints' | 'established' | 'dossier' | 'beliefs' | 'memories' | 'relations' | 'commitments' | 'affordances' | 'adjudication';
 
 const HEADINGS: Record<SectionId, string> = {
   constraints: 'Hard constraints',
   established: 'Established (as {name} knows it)',
+  dossier: 'Never forgotten (about who is here)',
   beliefs: 'Beliefs, suspicions, uncertainty',
   memories: 'Relevant memories',
   relations: 'Relationships and feelings',
@@ -73,6 +74,11 @@ export interface CompileInput {
   hypotheses?: boolean;
   /** Undecided world details + a seed for re-rollable suggestions (narrator builders only). */
   adjudication?: { slots: Undetermined[]; possible: (key: string) => string[]; seed: string };
+  /**
+   * The dossier: lasting memories (importance 2+) about the people present, always included while
+   * they are here, whatever this turn's words recall. Each perspective's own memories only.
+   */
+  dossier?: boolean | { perPerson?: number; max?: number };
   /**
    * Narrator builders: who of the people present did NOT perceive an event (names). The narrator
    * already knows the event; this only says who must not act on it, so it reveals nothing new.
@@ -220,6 +226,29 @@ export function compilePacket(input: CompileInput): ContextPacket {
     shownWords.push(words0);
     lines.push({ section: 'memories', text: `${detail}${drift} — ${howKnown(u.status, u.via, names)}; ${whyNow(h, names, scene.present)}${notSeen(u.eventId)}`, source: u.id, reason: `${view.reasons.get(u.id) ?? 'own memory'}; recalled by ${h.why.join(', ')}`, priority: i < 3 || h.involuntary ? 10 : 7 - Math.min(3, i - 3) });
   });
+
+  // The dossier: what this perspective must not forget about who is here (names, debts, origins,
+  // promises made long ago), independent of whether this turn's words happen to recall it.
+  if (input.dossier) {
+    const o = typeof input.dossier === 'object' ? input.dossier : {};
+    const shown = new Set(lines.filter((l) => l.section === 'memories').map((l) => l.source));
+    const shownEvents = new Set(recall.hits.map((h) => h.unit.eventId));
+    const people = scene.present.filter((p) => p !== self);
+    const picked: Array<{ u: (typeof view.units)[number]; who: string }> = [];
+    for (const who of people) {
+      const mine = view.units
+        .filter((u) => u.owner === self && u.importance >= 2 && u.level === 'content' && u.entities.includes(who) && !shown.has(u.id) && !shownEvents.has(u.eventId) && !picked.some((x) => x.u.eventId === u.eventId))
+        .sort((a, b) => b.importance - a.importance || b.seq - a.seq)
+        .slice(0, o.perPerson ?? 2);
+      for (const u of mine) picked.push({ u, who });
+    }
+    for (const { u, who } of picked.sort((a, b) => b.u.importance - a.u.importance || b.u.seq - a.u.seq).slice(0, o.max ?? 4)) {
+      const words0 = new Set(contentWordsOf(u.l0));
+      if (shownWords.some((w) => overlap(w, words0) >= 0.6)) continue;
+      shownWords.push(words0);
+      lines.push({ section: 'dossier', text: `${u.l0} — ${howKnown(u.status, u.via, names)}; about ${n(who)}${notSeen(u.eventId)}`, source: u.id, reason: `${view.reasons.get(u.id) ?? 'own memory'}; lasting (importance ${u.importance}) and ${n(who)} is here`, priority: u.importance >= 3 ? 9 : 8 });
+    }
+  }
 
   // Relationships and feelings toward who is here.
   for (const r of view.relations) {

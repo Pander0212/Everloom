@@ -29,9 +29,18 @@
    narration, collapses are still validated after the fact.
 10. **Belief rank, not probability.** observed > common > told = reflection > inferred > rumor.
     A stronger source revises a weaker one (and costs the liar trust when it was observed);
-    equal-rank disagreements stay as two contested beliefs.
+    equal-rank disagreements stay as two contested beliefs — except two first-hand sightings of the
+    same thing at different times: the newer one means it changed, and the older one closes.
 11. **Graphiti** was considered as a temporal-graph adapter and not used: it needs Neo4j (or a hosted
     graph), and it provides no actor-level authorization, which is the point of ECHO. SQLite + replay
     covers bitemporal queries for this scale.
 12. **Name words are entity cues, not lexical cues** (found by the benchmark: with names in the
     lexical path, every memory mentioning a person won agreement it hadn't earned).
+13. **Rules before the model where words decide.** The player's own "while nobody is looking" /
+    "heimlich" makes a moment private (the extraction logged such moments as public live), and a
+    leak the guard caught is quarantined (the leaking character's words become nobody's knowledge).
+    Both are deterministic; when unsure, private wins.
+14. **A promise is settled per witness.** Kept or broken is known to those who perceived it; for
+    everyone else who knew of it, it is still open.
+15. **The recall check is the guard in reverse** and costs a call only when the cheap word check
+    fails on a turn that asks about the past; one rewrite at most, and never on top of the guard's.

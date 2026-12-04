@@ -19,6 +19,8 @@ export interface MockControl {
   trackerEvents: unknown[] | null;
   /** ECHO guard verdicts, consumed one per guard call (then "no violations"). */
   guardVerdicts: unknown[][];
+  /** ECHO recall-check verdicts ("used"), consumed one per call (then true). */
+  recallVerdicts: boolean[];
   /** Answer this many requests with 429 (rate limit). */
   rateLimitNext: number;
   /** Ops returned to a tracker ledger follow-up. */
@@ -31,7 +33,7 @@ export interface MockControl {
   calls: Array<{ path: string; model: string; kind: string; body: any }>;
 }
 
-const control: MockControl = { trackerMode: 'valid', trackerOps: null, trackerMemories: null, trackerFacts: null, trackerEvents: null, guardVerdicts: [], ledgerOps: null, rateLimitNext: 0, chronicle: null, story: null, delayMs: 5, failNext: 0, hangNext: 0, calls: [] };
+const control: MockControl = { trackerMode: 'valid', trackerOps: null, trackerMemories: null, trackerFacts: null, trackerEvents: null, guardVerdicts: [], recallVerdicts: [], ledgerOps: null, rateLimitNext: 0, chronicle: null, story: null, delayMs: 5, failNext: 0, hangNext: 0, calls: [] };
 let takes = 0;
 let brokenServed = false;
 
@@ -88,6 +90,7 @@ function classify(messages: any[]): string {
   if (/ECHO extraction for a roleplay story/i.test(sys)) return 'echo';
   if (/You decide the intention of a single character/i.test(sys)) return 'intent';
   if (/You check a roleplay reply for knowledge leaks/i.test(sys)) return 'guard';
+  if (/You check whether a roleplay reply draws on what a character remembers/i.test(sys)) return 'recallcheck';
   if (/Write only .+'s immediate response to/i.test(sys)) return 'charfirst';
   if (/summarize stories/i.test(sys)) return 'summary';
   if (/chronicler of a roleplay story/i.test(sys)) return 'chronicle';
@@ -124,6 +127,8 @@ function answerFor(kind: string, messages: any[]): string {
   switch (kind) {
     case 'echo':
       return JSON.stringify({ events: control.trackerEvents ?? [] });
+    case 'recallcheck':
+      return JSON.stringify({ used: control.recallVerdicts.shift() ?? true });
     case 'guard':
       return JSON.stringify({ violations: control.guardVerdicts.shift() ?? [] });
     case 'charfirst':
@@ -306,7 +311,7 @@ export function createMockLlm() {
     if (p === '/__control') {
       Object.assign(control, body);
       if (body.reset) {
-        Object.assign(control, { trackerMode: 'valid', trackerOps: null, trackerMemories: null, trackerFacts: null, trackerEvents: null, guardVerdicts: [], ledgerOps: null, rateLimitNext: 0, chronicle: null, story: null, delayMs: 5, failNext: 0, hangNext: 0, calls: [] });
+        Object.assign(control, { trackerMode: 'valid', trackerOps: null, trackerMemories: null, trackerFacts: null, trackerEvents: null, guardVerdicts: [], recallVerdicts: [], ledgerOps: null, rateLimitNext: 0, chronicle: null, story: null, delayMs: 5, failNext: 0, hangNext: 0, calls: [] });
         takes = 0;
         brokenServed = false;
       }

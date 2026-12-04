@@ -21,4 +21,4 @@ makes it matter, without growing the prompt with the story.
 | [EVAL.md](EVAL.md) | Test results, benchmark, latency, what is not done |
 | [API.md](API.md) | HTTP endpoints |
 | [LIVE.md](LIVE.md) | Live tests with real models (two rounds) |
-| [NEXT.md](NEXT.md) | Plan for the next steps (not started) |
+| [NEXT.md](NEXT.md) | Plan for the next steps, with what is built (3–6, 8) and what is open |

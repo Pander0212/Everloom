@@ -170,3 +170,48 @@ describe('ECHO write-path rules (NEXT.md 3 and 4)', () => {
     expect(events[0].quarantine).toBeTruthy();
   });
 });
+
+describe('ECHO dossier (NEXT.md 5)', () => {
+  it('keeps lasting memories about who is here in the packet, whatever is being talked about', () => {
+    const names = { ben: 'Ben', anna: 'Anna', player: 'Rin' };
+    const proj = echo.project([
+      ev({ actors: ['ben'], type: 'speech', recipients: ['anna'], action: 'Ben borrowed forty silver from Anna and swore to repay it by the harvest', importance: 2, observers: here('ben', 'anna') }, 1),
+      ev({ actors: ['anna'], action: 'Anna fed the goats', observers: here('anna') }, 2),
+      ev({ actors: ['anna'], action: 'Anna mended the fence by the river', observers: here('anna') }, 3),
+    ], { names });
+    const view = echo.authorize(proj, persp('anna'));
+    const q = echo.understand('What a lovely sunny morning for the market.', { entities: { ben: ['Ben'] } }, 400);
+    const scene = { now: 400, present: ['anna', 'ben'], locationId: 'hall' };
+    const without = echo.compilePacket({ view, query: q, scene, names });
+    const withIt = echo.compilePacket({ view, query: q, scene, names, dossier: true });
+    expect(withIt.text).toContain('forty silver');
+    expect(withIt.lines.find((l) => l.section === 'dossier')?.text).toContain('about Ben');
+    expect(without.lines.some((l) => l.section === 'dossier')).toBe(false);
+    // Ben gone: no dossier line about him.
+    expect(echo.compilePacket({ view, query: q, scene: { ...scene, present: ['anna'] }, names, dossier: true }).lines.some((l) => l.section === 'dossier')).toBe(false);
+    // Another character's dossier never holds what they didn't perceive.
+    const carlView = echo.authorize(proj, persp('carl'));
+    expect(echo.compilePacket({ view: carlView, query: q, scene: { ...scene, present: ['carl', 'ben'] }, names, dossier: true }).text).not.toContain('silver');
+  });
+});
+
+describe('ECHO recall check (NEXT.md 6)', () => {
+  const line = (text: string, section: 'memories' | 'dossier' = 'memories') => ({ section, text, source: 'mu:x', reason: '', priority: 10 });
+  const packet = { lines: [line('Ben borrowed forty silver from Anna by the harvest — was there; about who is being discussed')] };
+  it('only when the turn reaches for the past and the reply ignores the memory', () => {
+    expect(echo.memoryText(packet.lines[0].text)).toBe('Ben borrowed forty silver from Anna by the harvest');
+    const asked = { recallNeed: 0.7 };
+    expect(echo.recallCandidates(packet, { recallNeed: 0 }, 'Anna shrugs.')).toEqual([]);
+    expect(echo.recallCandidates(packet, asked, '"Forty silver, Ben. Borrowed, not given."')).toEqual([]);
+    expect(echo.recallCandidates(packet, asked, 'Anna shrugs and talks about the weather.')).toHaveLength(1);
+    expect(echo.recallCandidates({ lines: [] }, asked, 'Anna shrugs.')).toEqual([]);
+  });
+  it('reads the judge and words the rewrite', () => {
+    expect(echo.parseRecallCheck('{"used": false}')).toBe(true);
+    expect(echo.parseRecallCheck('{"used": true}')).toBe(false);
+    expect(echo.parseRecallCheck('no idea')).toBe(false);
+    const c = echo.recallCandidates(packet, { recallNeed: 1 }, 'Anna shrugs.');
+    expect(echo.recallRepairInstruction(c, 'Anna')).toContain('- Ben borrowed forty silver');
+    expect(echo.recallCheckPrompt(c, 'x', 'Anna', 'Erinnerst du dich?')[1].content).toContain('Erinnerst du dich?');
+  });
+});

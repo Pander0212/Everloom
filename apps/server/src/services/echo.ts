@@ -54,9 +54,11 @@ export interface EchoSettings {
   guard: 'off' | 'flag' | 'repair';
   /** Strict+: the addressed character answers first, from their own knowledge and history only. */
   characterFirst: boolean;
+  /** Balanced+: when the player asks about the past and the reply ignored the packet's memory, rewrite once. */
+  recallCheck: boolean;
 }
 
-export const DEFAULT_ECHO: EchoSettings = { profile: 'off', narration: 'character', budget: 700, tunneling: true, drift: false, depth: 2, semantic: false, historyNotes: true, guard: 'repair', characterFirst: false };
+export const DEFAULT_ECHO: EchoSettings = { profile: 'off', narration: 'character', budget: 700, tunneling: true, drift: false, depth: 2, semantic: false, historyNotes: true, guard: 'repair', characterFirst: false, recallCheck: true };
 
 export function globalEcho(ctx: AppContext, owner: string): EchoSettings {
   return { ...DEFAULT_ECHO, ...getKv<Partial<EchoSettings>>(ctx, owner, 'echo', {}) };
@@ -80,6 +82,7 @@ function sanitize(s: EchoSettings): EchoSettings {
     historyNotes: s.historyNotes !== false,
     guard: s.guard === 'off' || s.guard === 'flag' ? s.guard : 'repair',
     characterFirst: s.characterFirst === true,
+    recallCheck: s.recallCheck !== false,
   };
 }
 
@@ -437,6 +440,8 @@ export interface EchoPacketResult {
   leaf: string;
   /** Unit ids recalled (for reconsolidation). */
   recalled: string[];
+  /** How the turn was read (the recall check needs how strongly it reached for the past). */
+  query: echo.QueryUnderstanding;
 }
 
 function liveRecalls(ctx: AppContext, chatId: string, path: Map<string, number>): Map<string, { count: number; lastTime: number }> {
@@ -538,11 +543,12 @@ export async function echoPacketFor(
     budget: settings.budget,
     recentAffordances: recentAffordances(ctx, chat.id, p.path),
     hypotheses: atLeast(settings.profile, 'balanced'),
+    dossier: true,
     adjudication: scope === 'actor' ? undefined : { slots: [...proj.undetermined.values()], possible: (k) => proj.possible(k), seed: opts.seed },
     // The narrator plays everyone: say who present did NOT perceive what the persona knows.
     unaware: scope === 'persona-narrator' ? unawareOf(proj, scene.present.filter((a) => a !== PLAYER && a !== actorForCard(state, opts.speakerCardId)), names) : undefined,
   });
-  return { packet, actor, scope, leaf: p.leaf, recalled: packet.recall.hits.map((h) => h.unit.id) };
+  return { packet, actor, scope, leaf: p.leaf, recalled: packet.recall.hits.map((h) => h.unit.id), query };
 }
 
 // ------------------------------------------------------------------ the writer's guard rails
@@ -621,6 +627,39 @@ export async function guardReply(ctx: AppContext, owner: string, chat: ChatDTO, 
 }
 
 /**
+ * The recall check (NEXT.md step 6): the player reached for the past, the packet held the memory,
+ * and the reply didn't use it. Deterministic pre-check, then one small call; returns the one
+ * rewrite's instruction. Never runs on the repair itself.
+ */
+export async function recallCheck(ctx: AppContext, owner: string, chat: ChatDTO, messageId: string, reply: string, r: EchoPacketResult): Promise<{ instruction: string | null; checked: number } | null> {
+  const st = echoSettings(ctx, owner, chat);
+  if (!atLeast(st.profile, 'balanced') || !st.recallCheck) return null;
+  const names = nameMap(null, chatNames(ctx, owner, chat));
+  const p = projectionFor(ctx, owner, chat);
+  const allNames = { ...names, ...p.names };
+  const nameWords = new Set(Object.values(allNames).flatMap((n) => echo.words(n)));
+  const cands = echo.recallCandidates(r.packet, r.query, reply, nameWords);
+  if (!cands.length) return { instruction: null, checked: 0 };
+  const conn = connectionForRole(ctx, owner, 'utility');
+  if (!conn) return null;
+  const speaker = allNames[r.actor] ?? r.actor;
+  const m = getMessage(ctx, owner, messageId);
+  const messages = echo.recallCheckPrompt(cands, reply, speaker, playerTurnText(ctx, owner, chat.id, m));
+  let text = '';
+  try {
+    text = (await logged(ctx, owner, conn, { chatId: chat.id, messageId, purpose: 'echo recall check', role: 'utility' }, promptTokens(messages), () => completeChat(conn, { messages, overrides: { temperature: 0, max_tokens: 60, stream: false, reasoning: false, stop: [] }, signal: AbortSignal.timeout(30_000) }))).text;
+  } catch {
+    return null;
+  }
+  const missed = echo.parseRecallCheck(text);
+  const extra = { ...getMessage(ctx, owner, messageId).extra } as Record<string, unknown>;
+  if (missed) extra.echoRecall = { missed: cands.map((c) => c.text), at: Date.now() };
+  else delete extra.echoRecall;
+  ctx.db.prepare('UPDATE messages SET extra = ? WHERE id = ?').run(JSON.stringify(extra), messageId);
+  return { instruction: missed ? echo.recallRepairInstruction(cands, speaker) : null, checked: cands.length };
+}
+
+/**
  * Character-first (B, Strict+): when the player clearly addresses one present character, that
  * character's response is written first in an isolated call that sees only what they know — their
  * own packet and the chat history with every moment they did not perceive taken out. The writer
@@ -643,7 +682,7 @@ export async function characterFirst(
   const name = p.names[who] ?? who;
   const view = echo.authorize(p.proj, { actorId: who, storyId: chat.id, leaf: p.leaf, accessScope: 'actor' });
   const now = p.state?.time.minutes ?? p.proj.lastTime + 5;
-  const packet = echo.compilePacket({ view, query: echo.understand(opts.focus, nameIndex(p.names), now), scene: { now, present: here, locationId: p.state?.currentLocationId ?? 'scene' }, names: p.names, budget: 500, hypotheses: true });
+  const packet = echo.compilePacket({ view, query: echo.understand(opts.focus, nameIndex(p.names), now), scene: { now, present: here, locationId: p.state?.currentLocationId ?? 'scene' }, names: p.names, budget: 500, hypotheses: true, dossier: true });
   // The history as this character lived it: moments they did not perceive are left out.
   const hidden = new Set(echo.privateMoments(p.proj, [who], p.names).map((m) => m.messageId).filter((x): x is string => !!x));
   const lines = opts.history

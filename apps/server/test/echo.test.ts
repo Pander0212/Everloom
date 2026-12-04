@@ -131,6 +131,38 @@ describe('ECHO on the server', () => {
     expect(JSON.stringify(await knows(chat.id, 'player'))).not.toContain('chapel');
   });
 
+  it('recall check: a reply that ignores the memory it was asked about is written once more', async () => {
+    const { chat } = await newChat();
+    await say(chat.id, 'Where do the Ravens practise?', 'Iris leans in. "The old chapel, Sundays."', { trackerEvents: rehearsal, trackerMemories: [] });
+    await waitFor(async () => ((await echoState(chat.id)).counts.events === 1 ? true : null));
+    const calls = async () => (await (await fetch(mock.url.replace('/v1', '/__control'))).json()).calls as any[];
+    // The reply uses the memory: no check call at all.
+    let before = (await calls()).length;
+    await say(chat.id, 'Do you remember where the Ravens rehearse?', 'Iris smiles. "The old chapel, of course — every Sunday they rehearse there."', { trackerEvents: [] });
+    expect((await calls()).slice(before).filter((x) => x.kind === 'recallcheck')).toHaveLength(0);
+    // It ignores it and the judge agrees: one rewrite, told what Iris remembers.
+    before = (await calls()).length;
+    await control({ story: 'Iris shrugs. "No idea, love."', recallVerdicts: [false] });
+    const ev = parseSse((await c.req('POST', `/api/chats/${chat.id}/generate`, { type: 'normal', text: 'Do you remember where the Ravens rehearse?' })).body);
+    expect(ev.filter((e) => e.type === 'done')).toHaveLength(2);
+    const mine = (await calls()).slice(before);
+    expect(mine.filter((x) => x.kind === 'recallcheck')).toHaveLength(1);
+    const rewrite = mine.filter((x) => x.kind === 'story').pop();
+    expect(JSON.stringify(rewrite.body)).toContain('draws on it naturally');
+    expect(JSON.stringify(rewrite.body)).toContain('chapel');
+    // The judge says it was used (a dodge, say): no rewrite.
+    before = (await calls()).length;
+    await control({ story: 'Iris looks away. "Why do you want to know?"', recallVerdicts: [true] });
+    const ev2 = parseSse((await c.req('POST', `/api/chats/${chat.id}/generate`, { type: 'normal', text: 'Do you remember where the Ravens rehearse?' })).body);
+    expect(ev2.filter((e) => e.type === 'done')).toHaveLength(1);
+    // Off in the settings: never checked.
+    await c.req('PATCH', `/api/chats/${chat.id}/echo`, { recallCheck: false });
+    before = (await calls()).length;
+    await control({ story: 'Iris shrugs.', recallVerdicts: [false] });
+    await c.req('POST', `/api/chats/${chat.id}/generate`, { type: 'normal', text: 'Do you remember where the Ravens rehearse?' });
+    expect((await calls()).slice(before).filter((x) => x.kind === 'recallcheck')).toHaveLength(0);
+  });
+
   it('the author\'s edits keep working in a branch', async () => {
     const { chat } = await newChat();
     const first = await say(chat.id, 'Where do the Ravens practise?', 'Iris leans in. "The old chapel, Sundays."', { trackerEvents: rehearsal, trackerMemories: [] });

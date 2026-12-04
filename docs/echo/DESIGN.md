@@ -57,8 +57,8 @@ characters' isolated proposals instead of their knowledge.
 | Profile | Writes | Reads | Extra calls per turn |
 |---|---|---|---|
 | Off / Light | legacy memory only | legacy | 0 |
-| Fast | events from the tracker call | speaker's packet (legacy per-person lines kept) | 0 (no game layer: 1 extraction call, like the tracker) |
-| Balanced | + validation | + suspicions, adjudication for narrators, involuntary recall; omniscient per-person lines removed | 0 |
+| Fast | events from the tracker call (hidden-action rule applies) | speaker's packet with dossier (legacy per-person lines kept) | 0 (no game layer: 1 extraction call, like the tracker) |
+| Balanced | + validation, hidden-action rule, leak quarantine | + suspicions, adjudication for narrators, involuntary recall, dossier; omniscient per-person lines removed | 0 (+1 small check when the guard or the recall check fires) |
 | Strict | same | + up to 2 isolated proposal calls for other characters present | ≤ 2 |
 
 Presets suggest Classic → Off, Story → Fast, Full RPG → Balanced; the choice is the owner's.
